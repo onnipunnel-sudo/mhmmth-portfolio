@@ -637,7 +637,7 @@
     pressTilt: 0,
     lastSliceCheckX: 0,
     lastSliceCheckY: 0,
-    swipeMoved: 0
+    swipeMoved: 0, swipeId: 0
   };
 
   function createLetterEntity(spec) {
@@ -662,6 +662,7 @@
       // Independent halves (pivoted accurately around the cut origin!)
       halfA: { ox: 0, oy: 0, vx: 0, vy: 0, rot: 0, vrot: 0, sq: 1, vsq: 0, skew: 0, vskew: 0 },
       halfB: { ox: 0, oy: 0, vx: 0, vy: 0, rot: 0, vrot: 0, sq: 1, vsq: 0, skew: 0, vskew: 0 },
+      pieces: null, cutCount: 0, lastSwipeId: -1,
       lastSliceTime: -10,
       lastHoverTime: -10
     };
@@ -701,38 +702,21 @@
     canvas.style.width = vw + 'px';
     canvas.style.height = vh + 'px';
 
-    const gapUnits = 13;
-    if (vw < 640 && vh > vw) {
-      // Portrait phones: 3 + 3 rows so letters stay large and clearly visible
-      const rows = [letters.slice(0, 3), letters.slice(3, 6)];
-      const rowUnits = rows.map(r => r.reduce((a, l) => a + l.spec.widthUnits, 0) + gapUnits * (r.length - 1));
-      const scale = Math.min((vw * 0.92) / Math.max(...rowUnits), (vh * 0.24) / 135);
-      const rowCenters = [vh * 0.40, vh * 0.64];
-      rows.forEach((row, ri) => {
-        let cursorX = (vw - rowUnits[ri] * scale) / 2;
-        for (const l of row) {
-          const w = l.spec.widthUnits * scale;
-          l.cx = cursorX + w / 2;
-          l.cy = rowCenters[ri] + l.spec.baseOffsetY * scale;
-          l.scale = scale;
-          cursorX += w + gapUnits * scale;
-        }
-      });
-    } else {
-      const targetWidth = vw * 0.88;
-      const totalUnits = letters.reduce((acc, l) => acc + l.spec.widthUnits, 0);
-      const fullUnits = totalUnits + gapUnits * (letters.length - 1);
-      const maxScaleByH = (vh * 0.48) / 135;
-      const scale = Math.min(targetWidth / fullUnits, maxScaleByH);
-      let cursorX = (vw - fullUnits * scale) / 2;
-      const centerY = vh * 0.52;
-      for (const l of letters) {
-        const w = l.spec.widthUnits * scale;
-        l.cx = cursorX + w / 2;
-        l.cy = centerY + l.spec.baseOffsetY * scale;
-        l.scale = scale;
-        cursorX += w + gapUnits * scale;
-      }
+    const portrait = vh > vw;
+    const gapUnits = portrait ? 6 : 13;
+    const targetWidth = vw * (portrait ? 0.97 : 0.92);
+    const totalUnits = letters.reduce((acc, l) => acc + l.spec.widthUnits, 0);
+    const fullUnits = totalUnits + gapUnits * (letters.length - 1);
+    const maxScaleByH = (vh * (portrait ? 0.34 : 0.62)) / 135;
+    const scale = Math.min(targetWidth / fullUnits, maxScaleByH);
+    let cursorX = (vw - fullUnits * scale) / 2;
+    const centerY = vh * 0.52;
+    for (const l of letters) {
+      const w = l.spec.widthUnits * scale;
+      l.cx = cursorX + w / 2;
+      l.cy = centerY + l.spec.baseOffsetY * scale;
+      l.scale = scale;
+      cursorX += w + gapUnits * scale;
     }
 
     // Invalidate offscreen caches on resize so sprites stay razor sharp
@@ -774,7 +758,7 @@
     return entry;
   }
 
-  function drawJellyBodyRaw(c, letter, isHalf = false, halfSide = 0, specShiftX = 0, specShiftY = 0) {
+  function drawJellyBodyRaw(c, letter, isHalf = false, halfSide = 0, specShiftX = 0, specShiftY = 0, piece = null) {
     const { spec } = letter;
     const b = spec.bounds;
     const depthX = 6;
@@ -782,14 +766,15 @@
 
     c.save();
 
-    if (isHalf) {
-      c.translate(letter.cutOriginX, letter.cutOriginY);
-      c.rotate(letter.cutAngle);
+    const clipCuts = piece ? piece.cuts : (isHalf ? [{ox:letter.cutOriginX,oy:letter.cutOriginY,angle:letter.cutAngle,side:halfSide}] : []);
+    for (const cut of clipCuts) {
+      c.translate(cut.ox, cut.oy);
+      c.rotate(cut.angle);
       c.beginPath();
-      c.rect(-280, halfSide < 0 ? -280 : 0, 560, 280);
+      c.rect(-320, cut.side < 0 ? -320 : 0, 640, 320);
       c.clip();
-      c.rotate(-letter.cutAngle);
-      c.translate(-letter.cutOriginX, -letter.cutOriginY);
+      c.rotate(-cut.angle);
+      c.translate(-cut.ox, -cut.oy);
     }
 
     // 1. Soft colored caustic light spill & deep dark-surface contact occlusion
@@ -893,11 +878,11 @@
     c.restore();
 
     // Moist freshly cut cross-section highlight along the slice plane
-    if (isHalf && letter.seamAlpha > 0.01) {
+    for (const cut of clipCuts) if (letter.seamAlpha > 0.01) { const halfSide=cut.side;
       c.save();
       c.globalAlpha = letter.seamAlpha;
-      c.translate(letter.cutOriginX, letter.cutOriginY);
-      c.rotate(letter.cutAngle);
+      c.translate(cut.ox, cut.oy);
+      c.rotate(cut.angle);
       const bandH = 14;
       const yStart = halfSide < 0 ? -bandH : 0;
       const cg = c.createLinearGradient(0, yStart, 0, yStart + bandH);
@@ -937,7 +922,7 @@
     c.restore();
   }
 
-  function drawJellyBody(c, letter, isHalf = false, halfSide = 0, specShiftX = 0, specShiftY = 0) {
+  function drawJellyBody(c, letter, isHalf = false, halfSide = 0, specShiftX = 0, specShiftY = 0, piece = null) {
     // Use high-DPI cached sprite for whole letters to sustain 140 FPS effortlessly
     if (!isHalf) {
       const qScale = clamp(dpr * (perfState.force4kCache ? 1.35 : 1), 1.5, 3.5);
@@ -950,7 +935,7 @@
     }
 
     // Sliced halves render directly with live moist cross-section seam
-    drawJellyBodyRaw(c, letter, isHalf, halfSide, specShiftX, specShiftY);
+    drawJellyBodyRaw(c, letter, isHalf, halfSide, specShiftX, specShiftY, piece);
   }
 
   function drawFruitInterior(c, letter) {
@@ -1294,82 +1279,62 @@
 
   const slicedLetterIds=new Set(); let redirected=false;
   function updateHint(){const el=document.getElementById('slice-hint'); if(el) el.textContent=slicedLetterIds.size>=6?'Opening…':'Slice all the jellies to open · '+slicedLetterIds.size+'/6';}
-  function triggerSlice(letter, worldX, worldY, dirX, dirY, nowSec) {
-    if (nowSec - letter.lastSliceTime < 0.25) return;
-    letter.lastSliceTime = nowSec;
-
-    let len = Math.hypot(dirX, dirY);
-    if (len < 0.001) {
-      dirX = 0.85; dirY = -0.52; len = 1;
+  function makePiece(cuts,ox=0,oy=0){return {cuts,ox,oy,vx:0,vy:0,rot:0,vrot:0,sq:1,vsq:0,skew:0,vskew:0,tx:ox,ty:oy,trot:0};}
+  function ensurePieces(l){ if(!l.pieces) l.pieces=[makePiece([])]; return l.pieces; }
+  function localPoint(letter,worldX,worldY,piece){
+    const dx=(worldX-(letter.cx+letter.offsetX+(piece?piece.ox:0)))/letter.scale;
+    const dy=(worldY-(letter.cy+letter.offsetY+(piece?piece.oy:0)))/letter.scale;
+    const cos=Math.cos(-letter.rot),sin=Math.sin(-letter.rot);
+    return {x:dx*cos-dy*sin,y:dx*sin+dy*cos};
+  }
+  function pieceContains(letter,piece,worldX,worldY){
+    const pt=localPoint(letter,worldX,worldY,piece), b=letter.spec.bounds;
+    if(pt.x<b.x0-8||pt.x>b.x1+8||pt.y<b.y0-8||pt.y>b.y1+8) return false;
+    if(!ctx.isPointInPath(letter.spec.path,pt.x,pt.y)) return false;
+    for(const cut of piece.cuts){
+      const dx=pt.x-cut.ox,dy=pt.y-cut.oy;
+      const sideVal=-Math.sin(cut.angle)*dx+Math.cos(cut.angle)*dy;
+      if(cut.side<0 ? sideVal>2 : sideVal<-2) return false;
     }
-    const ux = dirX / len;
-    const uy = dirY / len;
-
-    const dx = (worldX - (letter.cx + letter.offsetX)) / letter.scale;
-    const dy = (worldY - (letter.cy + letter.offsetY)) / letter.scale;
-    const cos = Math.cos(-letter.rot);
-    const sin = Math.sin(-letter.rot);
-    let lx = dx * cos - dy * sin;
-    let ly = dx * sin + dy * cos;
-    const b = letter.spec.bounds;
-    lx = clamp(lx, b.x0 * 0.52, b.x1 * 0.52);
-    ly = clamp(ly, b.y0 * 0.52, b.y1 * 0.52);
-
-    const localAngle = Math.atan2(uy, ux) - letter.rot;
-    const nx = -uy;
-    const ny = ux;
-
-    letter.sliced = true;
+    return true;
+  }
+  function triggerSlice(letter, worldX, worldY, dirX, dirY, nowSec, swipeId=null) {
+    if (swipeId!==null && letter.lastSwipeId===swipeId) return;
+    if (nowSec - letter.lastSliceTime < 0.18) return;
+    const pieces=ensurePieces(letter);
+    let piece=pieces.find(pc=>pieceContains(letter,pc,worldX,worldY)) || (pieces.length===1?pieces[0]:null);
+    if(!piece) return;
+    letter.lastSliceTime=nowSec; if(swipeId!==null) letter.lastSwipeId=swipeId;
+    let len=Math.hypot(dirX,dirY); if(len<0.001){dirX=0.85;dirY=-0.52;len=1;}
+    const ux=dirX/len, uy=dirY/len, nx=-uy, ny=ux;
+    const pt=localPoint(letter,worldX,worldY,piece), b=letter.spec.bounds;
+    const lx=clamp(pt.x,b.x0*0.62,b.x1*0.62), ly=clamp(pt.y,b.y0*0.62,b.y1*0.62);
+    const localAngle=Math.atan2(uy,ux)-letter.rot;
+    letter.sliced=true; letter.cutCount++;
     slicedLetterIds.add(letter.spec.id); updateHint();
-    if(!redirected && slicedLetterIds.size>=6){redirected=true; setTimeout(()=>{window.location.href='/home/';},900);}
-    letter.slicePhase = 'separating';
-    letter.sliceTimer = 0;
-    letter.seamAlpha = 1;
-    letter.cutOriginX = lx;
-    letter.cutOriginY = ly;
-    letter.cutAngle = localAngle;
-
-    const sepForce = reducedMotion ? 16 : 36;
-    const spin = (Math.random() - 0.5) * 0.14;
-
-    letter.halfA.ox = 0;
-    letter.halfA.oy = 0;
-    letter.halfA.vx = -nx * sepForce * 5.2;
-    letter.halfA.vy = -ny * sepForce * 5.2;
-    letter.halfA.rot = 0;
-    letter.halfA.vrot = -1.25 + spin;
-    letter.halfA.sq = 0.84;
-    letter.halfA.vsq = 3.2;
-    letter.halfA.skew = -0.14;
-    letter.halfA.vskew = 1.6;
-
-    letter.halfB.ox = 0;
-    letter.halfB.oy = 0;
-    letter.halfB.vx = nx * sepForce * 5.2;
-    letter.halfB.vy = ny * sepForce * 5.2;
-    letter.halfB.rot = 0;
-    letter.halfB.vrot = 1.25 - spin;
-    letter.halfB.sq = 0.84;
-    letter.halfB.vsq = 3.2;
-    letter.halfB.skew = 0.14;
-    letter.halfB.vskew = -1.6;
-
-    // Gentle jelly shockwave to neighboring letters
-    for (const other of letters) {
-      if (other.spec.id === letter.spec.id) continue;
-      const dist = other.cx - letter.cx;
-      if (Math.abs(dist) < letter.scale * 220) {
-        const push = (1 - Math.abs(dist) / (letter.scale * 220)) * 14;
-        const sgn = Math.sign(dist || 1);
-        other.vx += sgn * push * 8.2;
-        other.vskewX += sgn * 1.4;
-        other.vsqY -= 1.1;
+    if(!redirected && slicedLetterIds.size>=6){redirected=true; setTimeout(()=>{window.location.href='/home/';},1400);}
+    letter.slicePhase='separating'; letter.sliceTimer=0; letter.seamAlpha=1;
+    letter.cutOriginX=lx; letter.cutOriginY=ly; letter.cutAngle=localAngle;
+    const sep=(reducedMotion?12:24)*Math.min(1.15,letter.scale*0.8+0.4);
+    if(pieces.length<12){
+      const idx=pieces.indexOf(piece);
+      const a=makePiece([...piece.cuts,{ox:lx,oy:ly,angle:localAngle,side:-1}],piece.ox,piece.oy);
+      const c=makePiece([...piece.cuts,{ox:lx,oy:ly,angle:localAngle,side:1}],piece.ox,piece.oy);
+      for(const [pc,sgn] of [[a,-1],[c,1]]){
+        pc.tx=piece.ox+nx*sgn*sep; pc.ty=piece.oy+ny*sgn*sep; pc.trot=sgn*0.09;
+        pc.vx=nx*sgn*160; pc.vy=ny*sgn*160; pc.vrot=sgn*1.1; pc.sq=0.86; pc.vsq=3; pc.skew=sgn*0.12; pc.vskew=-sgn*1.4;
       }
+      pieces.splice(idx,1,a,c);
+    } else {
+      piece.vx+=nx*140; piece.vy+=ny*140; piece.vsq+=2;
     }
-
-    spawnJuiceBurst(worldX, worldY, nx, ny, letter);
-    const pan = clamp((letter.cx / vw) * 1.5 - 0.75, -0.82, 0.82);
-    audio.playCut(letter.spec.fruit, pan);
+    // keep legacy halves synced for bridge
+    letter.halfA.ox=pieces[0].ox; letter.halfA.oy=pieces[0].oy;
+    const last=pieces[pieces.length-1]; letter.halfB.ox=last.ox; letter.halfB.oy=last.oy;
+    for(const other of letters){ if(other===letter) continue; const dist=other.cx-letter.cx;
+      if(Math.abs(dist)<letter.scale*220){const push=(1-Math.abs(dist)/(letter.scale*220))*14; other.vx+=Math.sign(dist||1)*push*8.2; other.vskewX+=Math.sign(dist||1)*1.4; other.vsqY-=1.1;} }
+    spawnJuiceBurst(worldX,worldY,nx,ny,letter);
+    audio.playCut(letter.spec.fruit, clamp((letter.cx/vw)*1.5-0.75,-0.82,0.82));
   }
 
   function checkSwipeIntersections(x0, y0, x1, y1, nowSec) {
@@ -1381,10 +1346,8 @@
       const px = x0 + dx * t;
       const py = y0 + dy * t;
       for (const l of letters) {
-        if (l.slicePhase === 'idle' || l.slicePhase === 'settling') {
-          if (isPointInLetter(px, py, l)) {
-            triggerSlice(l, px, py, dx, dy, nowSec);
-          }
+        if (isPointInLetter(px, py, l) || (l.pieces && l.pieces.some(pc=>pieceContains(l,pc,px,py)))) {
+          triggerSlice(l, px, py, dx, dy, nowSec, pointer.swipeId);
         }
       }
     }
@@ -1403,7 +1366,7 @@
     pointer.prevX = p.x; pointer.prevY = p.y;
     pointer.vx = 0; pointer.vy = 0;
     pointer.lastSliceCheckX = p.x; pointer.lastSliceCheckY = p.y;
-    pointer.swipeMoved = 0;
+    pointer.swipeMoved = 0; pointer.swipeId++;
     pointer.down = true;
     pointer.active = true;
     if (canvas.setPointerCapture) {
@@ -1452,7 +1415,7 @@
       for (const l of letters) {
         if (isPointInLetter(pointer.x, pointer.y, l)) {
           const ang = -0.58 + (Math.random() - 0.5) * 0.5;
-          triggerSlice(l, pointer.x, pointer.y, Math.cos(ang), Math.sin(ang), nowSec);
+          triggerSlice(l, pointer.x, pointer.y, Math.cos(ang), Math.sin(ang), nowSec, ++pointer.swipeId);
           break;
         }
       }
@@ -1508,74 +1471,24 @@
       l.vsqY += ((1 - l.squashY) * 165 - l.vsqY * 5.4) * dt;
       l.squashY = clamp(l.squashY + l.vsqY * dt, 0.78, 1.24);
 
-      if (l.slicePhase === 'separating') {
+      if (l.slicePhase === 'separating' || l.slicePhase === 'resting' || l.slicePhase === 'rejoining') {
         l.sliceTimer += dt;
-        l.seamAlpha = damp(l.seamAlpha, 1, 14, dt);
-        const targetSep = 30 * Math.min(1.18, l.scale * 0.88 + 0.35);
-        const nx = -Math.sin(l.cutAngle + l.rot);
-        const ny = Math.cos(l.cutAngle + l.rot);
-        for (const [h, s] of [[l.halfA, -1], [l.halfB, 1]]) {
-          h.vx += ((nx * s * targetSep - h.ox) * 64 - h.vx * 5.0) * dt;
-          h.vy += ((ny * s * targetSep - h.oy) * 64 - h.vy * 5.0) * dt;
-          h.ox += h.vx * dt;
-          h.oy += h.vy * dt;
-          h.vrot += ((s * 0.095 - h.rot) * 52 - h.vrot * 4.4) * dt;
-          h.rot += h.vrot * dt;
-          h.vsq += ((1 - h.sq) * 148 - h.vsq * 5.2) * dt;
-          h.sq = clamp(h.sq + h.vsq * dt, 0.80, 1.22);
-          h.vskew += (-h.skew * 140 - h.vskew * 4.8) * dt;
-          h.skew += h.vskew * dt;
+        const rejoining = l.slicePhase === 'rejoining';
+        if (!rejoining && l.sliceTimer >= 2.6) { l.slicePhase='rejoining'; l.sliceTimer=0; audio.playRejoin(l.spec.fruit, clamp((l.cx/vw)*1.5-0.75,-0.82,0.82)); }
+        l.seamAlpha = damp(l.seamAlpha, rejoining?0:1, 10, dt);
+        for (const pc of ensurePieces(l)) {
+          const tx=rejoining?0:pc.tx, ty=rejoining?0:pc.ty, trot=rejoining?0:pc.trot;
+          pc.vx += ((tx-pc.ox)*58 - pc.vx*5.2)*dt;
+          pc.vy += ((ty-pc.oy)*58 - pc.vy*5.2)*dt;
+          pc.ox += pc.vx*dt; pc.oy += pc.vy*dt;
+          pc.vrot += ((trot-pc.rot)*46 - pc.vrot*4.6)*dt; pc.rot += pc.vrot*dt;
+          pc.vsq += ((1-pc.sq)*140 - pc.vsq*5.2)*dt; pc.sq=clamp(pc.sq+pc.vsq*dt,0.8,1.22);
+          pc.vskew += (-pc.skew*130 - pc.vskew*4.8)*dt; pc.skew += pc.vskew*dt;
         }
-        if (l.sliceTimer >= 0.72) {
-          l.slicePhase = 'resting';
-          l.sliceTimer = 0;
-        }
-      } else if (l.slicePhase === 'resting') {
-        l.sliceTimer += dt;
-        const targetSep = 26 * Math.min(1.18, l.scale * 0.88 + 0.35);
-        const nx = -Math.sin(l.cutAngle + l.rot);
-        const ny = Math.cos(l.cutAngle + l.rot);
-        for (const [h, s] of [[l.halfA, -1], [l.halfB, 1]]) {
-          const wobble = Math.sin(tSec * 4.6 + l.phase + s) * 1.4;
-          h.vx += ((nx * s * (targetSep + wobble) - h.ox) * 34 - h.vx * 5.2) * dt;
-          h.vy += ((ny * s * (targetSep + wobble) - h.oy) * 34 - h.vy * 5.2) * dt;
-          h.ox += h.vx * dt;
-          h.oy += h.vy * dt;
-          h.vrot += ((s * 0.075 - h.rot) * 30 - h.vrot * 4.8) * dt;
-          h.rot += h.vrot * dt;
-          h.vsq += ((1 - h.sq) * 110 - h.vsq * 5.2) * dt;
-          h.sq = clamp(h.sq + h.vsq * dt, 0.82, 1.18);
-          h.vskew += (-h.skew * 120 - h.vskew * 4.6) * dt;
-          h.skew += h.vskew * dt;
-        }
-        if (l.sliceTimer >= 1.85) {
-          l.slicePhase = 'rejoining';
-          l.sliceTimer = 0;
-          const pan = clamp((l.cx / vw) * 1.5 - 0.75, -0.82, 0.82);
-          audio.playRejoin(l.spec.fruit, pan);
-        }
-      } else if (l.slicePhase === 'rejoining') {
-        l.sliceTimer += dt;
-        const dur = 0.54;
-        const p = easeInOutCubic(clamp(l.sliceTimer / dur, 0, 1));
-        l.seamAlpha = 1 - easeOutCubic(clamp(l.sliceTimer / dur, 0, 1));
-        for (const h of [l.halfA, l.halfB]) {
-          h.ox = damp(h.ox, 0, 10 + p * 12, dt);
-          h.oy = damp(h.oy, 0, 10 + p * 12, dt);
-          h.rot = damp(h.rot, 0, 10 + p * 12, dt);
-          h.sq = damp(h.sq, 1, 10 + p * 12, dt);
-          h.skew = damp(h.skew, 0, 10 + p * 12, dt);
-          h.vx = 0; h.vy = 0; h.vrot = 0; h.vsq = 0; h.vskew = 0;
-        }
-        if (l.sliceTimer >= dur) {
-          l.slicePhase = 'settling';
-          l.sliceTimer = 0;
-          l.sliced = false;
-          l.seamAlpha = 0;
-          // Juicy pudding wobble impact on kiss/merge!
-          l.vsqY = -3.4;
-          l.vskewX = (Math.random() - 0.5) * 2.2;
-          l.vrot += (Math.random() - 0.5) * 0.65;
+        if (l.pieces && l.pieces.length){ l.halfA.ox=l.pieces[0].ox; l.halfA.oy=l.pieces[0].oy; const lp=l.pieces[l.pieces.length-1]; l.halfB.ox=lp.ox; l.halfB.oy=lp.oy; }
+        if (rejoining && l.sliceTimer >= 0.6) {
+          l.slicePhase='settling'; l.sliceTimer=0; l.sliced=false; l.seamAlpha=0; l.pieces=null; l.cutCount=0;
+          l.vsqY=-3.4; l.vskewX=(Math.random()-0.5)*2.2; l.vrot+=(Math.random()-0.5)*0.65;
         }
       } else if (l.slicePhase === 'settling') {
         l.sliceTimer += dt;
@@ -1732,19 +1645,15 @@
         ctx.restore();
       } else {
         drawElasticBridge(ctx, l, x, y, idleRot);
-        for (const [h, s] of [[l.halfA, -1], [l.halfB, 1]]) {
-          const sy = l.squashY * h.sq;
+        for (const pc of ensurePieces(l)) {
+          const sy = l.squashY * pc.sq;
           const sx = 1 / sy;
           ctx.save();
-          ctx.translate(x + h.ox, y + h.oy);
-          ctx.rotate(l.rot + idleRot);
-          // Pivot independent half rotation & squash cleanly around the CUT ORIGIN!
-          ctx.translate(l.cutOriginX * l.scale, l.cutOriginY * l.scale);
-          ctx.rotate(h.rot);
-          ctx.transform(1, 0, l.skewX + h.skew, 1, 0, 0);
+          ctx.translate(x + pc.ox, y + pc.oy);
+          ctx.rotate(l.rot + idleRot + pc.rot);
+          ctx.transform(1, 0, l.skewX + pc.skew, 1, 0, 0);
           ctx.scale(l.scale * sx, l.scale * sy);
-          ctx.translate(-l.cutOriginX, -l.cutOriginY);
-          drawJellyBody(ctx, l, true, s, specShiftX, specShiftY);
+          drawJellyBody(ctx, l, true, 1, specShiftX, specShiftY, pc);
           ctx.restore();
         }
       }
