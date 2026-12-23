@@ -701,22 +701,38 @@
     canvas.style.width = vw + 'px';
     canvas.style.height = vh + 'px';
 
-    const targetWidth = vw * 0.88;
-    const totalUnits = letters.reduce((acc, l) => acc + l.spec.widthUnits, 0);
     const gapUnits = 13;
-    const fullUnits = totalUnits + gapUnits * (letters.length - 1);
-    const maxScaleByH = (vh * 0.48) / 135;
-    const scale = Math.min(targetWidth / fullUnits, maxScaleByH);
-
-    let cursorX = (vw - fullUnits * scale) / 2;
-    const centerY = vh * 0.52;
-
-    for (const l of letters) {
-      const w = l.spec.widthUnits * scale;
-      l.cx = cursorX + w / 2;
-      l.cy = centerY + l.spec.baseOffsetY * scale;
-      l.scale = scale;
-      cursorX += w + gapUnits * scale;
+    if (vw < 640 && vh > vw) {
+      // Portrait phones: 3 + 3 rows so letters stay large and clearly visible
+      const rows = [letters.slice(0, 3), letters.slice(3, 6)];
+      const rowUnits = rows.map(r => r.reduce((a, l) => a + l.spec.widthUnits, 0) + gapUnits * (r.length - 1));
+      const scale = Math.min((vw * 0.92) / Math.max(...rowUnits), (vh * 0.24) / 135);
+      const rowCenters = [vh * 0.40, vh * 0.64];
+      rows.forEach((row, ri) => {
+        let cursorX = (vw - rowUnits[ri] * scale) / 2;
+        for (const l of row) {
+          const w = l.spec.widthUnits * scale;
+          l.cx = cursorX + w / 2;
+          l.cy = rowCenters[ri] + l.spec.baseOffsetY * scale;
+          l.scale = scale;
+          cursorX += w + gapUnits * scale;
+        }
+      });
+    } else {
+      const targetWidth = vw * 0.88;
+      const totalUnits = letters.reduce((acc, l) => acc + l.spec.widthUnits, 0);
+      const fullUnits = totalUnits + gapUnits * (letters.length - 1);
+      const maxScaleByH = (vh * 0.48) / 135;
+      const scale = Math.min(targetWidth / fullUnits, maxScaleByH);
+      let cursorX = (vw - fullUnits * scale) / 2;
+      const centerY = vh * 0.52;
+      for (const l of letters) {
+        const w = l.spec.widthUnits * scale;
+        l.cx = cursorX + w / 2;
+        l.cy = centerY + l.spec.baseOffsetY * scale;
+        l.scale = scale;
+        cursorX += w + gapUnits * scale;
+      }
     }
 
     // Invalidate offscreen caches on resize so sprites stay razor sharp
@@ -876,6 +892,36 @@
     c.stroke(spec.path);
     c.restore();
 
+    // Moist freshly cut cross-section highlight along the slice plane
+    if (isHalf && letter.seamAlpha > 0.01) {
+      c.save();
+      c.globalAlpha = letter.seamAlpha;
+      c.translate(letter.cutOriginX, letter.cutOriginY);
+      c.rotate(letter.cutAngle);
+      const bandH = 14;
+      const yStart = halfSide < 0 ? -bandH : 0;
+      const cg = c.createLinearGradient(0, yStart, 0, yStart + bandH);
+      if (halfSide < 0) {
+        cg.addColorStop(0, 'rgba(255,255,255,0.0)');
+        cg.addColorStop(0.5, spec.interiorColor);
+        cg.addColorStop(1, 'rgba(255,255,255,0.92)');
+      } else {
+        cg.addColorStop(0, 'rgba(255,255,255,0.92)');
+        cg.addColorStop(0.5, spec.interiorColor);
+        cg.addColorStop(1, 'rgba(255,255,255,0.0)');
+      }
+      c.fillStyle = cg;
+      c.fillRect(-180, yStart, 360, bandH);
+      c.strokeStyle = 'rgba(255, 255, 255, 0.96)';
+      c.lineWidth = 2.2;
+      c.lineCap = 'round';
+      c.beginPath();
+      c.moveTo(-180, halfSide < 0 ? -0.8 : 0.8);
+      c.lineTo(180, halfSide < 0 ? -0.8 : 0.8);
+      c.stroke();
+      c.restore();
+    }
+
     c.restore(); // end clip
 
     // Ultra-subtle glossy outer edge
@@ -906,6 +952,28 @@
     // Sliced halves render directly with live moist cross-section seam
     drawJellyBodyRaw(c, letter, isHalf, halfSide, specShiftX, specShiftY);
   }
+
+  function drawFruitInterior(c, letter) {
+    const { spec, details } = letter;
+    const b = spec.bounds;
+
+    if (spec.extras === 'orangeSegments') {
+      const segs = 12;
+      c.save();
+      for (let i = 0; i < segs; i++) {
+        const a0 = (i / segs) * Math.PI * 2;
+        const a1 = ((i + 0.84) / segs) * Math.PI * 2;
+        c.beginPath();
+        c.moveTo(0, 0);
+        c.arc(0, 0, 72, a0, a1);
+        c.closePath();
+        const sg = c.createRadialGradient(0, 0, 8, 0, 0, 68);
+        sg.addColorStop(0, 'rgba(255, 228, 160, 0.44)');
+        sg.addColorStop(0.65, 'rgba(255, 130, 0, 0.16)');
+        sg.addColorStop(1, 'rgba(255, 238, 190, 0.50)');
+        c.fillStyle = sg;
+        c.fill();
+      }
       c.strokeStyle = 'rgba(255, 248, 228, 0.44)';
       c.lineWidth = 2.0;
       for (let i = 0; i < segs; i++) {
@@ -1029,172 +1097,6 @@
       drawLeaf(c, 0, -23, 27, 9.5, -1.57, '#76F545', '#1B7B0A');
       drawLeaf(c, 0, -22, 24, 8.5, -0.62, '#5CE434', '#167008');
     }
-  }
-
-  function drawJellyBody(c, letter, isHalf = false, halfSide = 0, specShiftX = 0, specShiftY = 0) {
-    const { spec } = letter;
-    const b = spec.bounds;
-    const depthX = 6;
-    const depthY = 11;
-
-    c.save();
-
-    if (isHalf) {
-      c.translate(letter.cutOriginX, letter.cutOriginY);
-      c.rotate(letter.cutAngle);
-      c.beginPath();
-      c.rect(-280, halfSide < 0 ? -280 : 0, 560, 280);
-      c.clip();
-      c.rotate(-letter.cutAngle);
-      c.translate(-letter.cutOriginX, -letter.cutOriginY);
-    }
-
-    // 1. Soft colored caustic light spill & deep dark-surface contact occlusion
-    c.save();
-    c.translate(depthX + 8, depthY + 15);
-    c.shadowColor = spec.color;
-    c.shadowBlur = 38;
-    c.shadowOffsetX = 3;
-    c.shadowOffsetY = 10;
-    c.fillStyle = 'rgba(0, 0, 0, 0.48)';
-    c.fill(spec.path);
-    c.restore();
-
-    // Extra luminous caustic pool spilling onto the obsidian glass surface
-    c.save();
-    c.translate(depthX + 6, depthY + 16);
-    c.globalAlpha = 0.28;
-    c.shadowColor = spec.lightColor;
-    c.shadowBlur = 46;
-    c.fillStyle = spec.color;
-    c.fill(spec.path);
-    c.restore();
-
-    // 2. Smooth translucent 3D extruded gelatin side wall
-    const layers = 8;
-    for (let i = layers; i >= 1; i--) {
-      const f = i / layers;
-      c.save();
-      c.translate(depthX * f, depthY * f);
-      c.fillStyle = i === layers ? spec.deepColor : spec.color;
-      c.globalAlpha = i === layers ? 0.72 : 0.22;
-      c.fill(spec.path);
-      c.restore();
-    }
-
-    // 3. Main translucent plump gelatin dome face
-    c.save();
-    c.clip(spec.path);
-
-    const baseGrad = c.createRadialGradient(-24 + specShiftX, -32 + specShiftY, 8, 12, 22, 112);
-    baseGrad.addColorStop(0, spec.lightColor);
-    baseGrad.addColorStop(0.30, spec.color);
-    baseGrad.addColorStop(0.74, spec.deepColor);
-    baseGrad.addColorStop(1, spec.lightColor); // glowing subsurface exit
-    c.fillStyle = baseGrad;
-    c.fillRect(b.x0 - 14, b.y0 - 14, b.x1 - b.x0 + 28, b.y1 - b.y0 + 28);
-
-    drawFruitInterior(c, letter);
-
-    // Soft pillowy inner bevel glow (gives inflated gummy candy roundness)
-    c.save();
-    c.lineJoin = 'round';
-    c.strokeStyle = spec.deepColor;
-    c.lineWidth = 18;
-    c.globalAlpha = 0.20;
-    c.stroke(spec.path);
-
-    c.strokeStyle = spec.rimColor;
-    c.lineWidth = 7.5;
-    c.globalAlpha = 0.50;
-    c.stroke(spec.path);
-    c.restore();
-
-    // Creamy moving studio softbox reflection (shifts as jelly wobbles!)
-    c.save();
-    c.translate(-12 + specShiftX * 1.4, -26 + specShiftY * 1.4);
-    c.rotate(-0.34);
-    const specG = c.createLinearGradient(0, -34, 0, 26);
-    specG.addColorStop(0, 'rgba(255,255,255,0.72)');
-    specG.addColorStop(0.45, 'rgba(255,255,255,0.18)');
-    specG.addColorStop(1, 'rgba(255,255,255,0)');
-    c.fillStyle = specG;
-    c.beginPath();
-    c.ellipse(0, 0, 62, 24, 0, 0, Math.PI * 2);
-    c.fill();
-    c.restore();
-
-    // Secondary soft specular jelly pill highlight
-    c.save();
-    c.translate(18 + specShiftX * 0.8, 22 + specShiftY * 0.8);
-    c.rotate(-0.2);
-    c.fillStyle = 'rgba(255,255,255,0.22)';
-    c.beginPath();
-    c.ellipse(0, 0, 24, 7, 0, 0, Math.PI * 2);
-    c.fill();
-    c.restore();
-
-    // Crisp wet curved rim highlight
-    c.save();
-    c.translate(-2.4, -2.4);
-    c.strokeStyle = 'rgba(255, 255, 255, 0.72)';
-    c.lineWidth = 3.0;
-    c.lineJoin = 'round';
-    c.stroke(spec.path);
-    c.restore();
-
-    // Warm bottom-right bounce sheen
-    c.save();
-    c.translate(2.0, 2.0);
-    c.strokeStyle = 'rgba(255, 255, 242, 0.42)';
-    c.lineWidth = 2.0;
-    c.stroke(spec.path);
-    c.restore();
-
-    // Moist freshly cut cross-section highlight along the slice plane (fades smoothly on rejoin)
-    if (isHalf && letter.seamAlpha > 0.01) {
-      c.save();
-      c.globalAlpha = letter.seamAlpha;
-      c.translate(letter.cutOriginX, letter.cutOriginY);
-      c.rotate(letter.cutAngle);
-      const bandH = 14;
-      const yStart = halfSide < 0 ? -bandH : 0;
-      const cg = c.createLinearGradient(0, yStart, 0, yStart + bandH);
-      if (halfSide < 0) {
-        cg.addColorStop(0, 'rgba(255,255,255,0.0)');
-        cg.addColorStop(0.5, spec.interiorColor);
-        cg.addColorStop(1, 'rgba(255,255,255,0.92)');
-      } else {
-        cg.addColorStop(0, 'rgba(255,255,255,0.92)');
-        cg.addColorStop(0.5, spec.interiorColor);
-        cg.addColorStop(1, 'rgba(255,255,255,0.0)');
-      }
-      c.fillStyle = cg;
-      c.fillRect(-180, yStart, 360, bandH);
-
-      c.strokeStyle = 'rgba(255, 255, 255, 0.96)';
-      c.lineWidth = 2.2;
-      c.lineCap = 'round';
-      c.beginPath();
-      c.moveTo(-180, halfSide < 0 ? -0.8 : 0.8);
-      c.lineTo(180, halfSide < 0 ? -0.8 : 0.8);
-      c.stroke();
-      c.restore();
-    }
-
-    c.restore(); // end clip
-
-    // Ultra-subtle glossy outer edge
-    c.save();
-    c.strokeStyle = 'rgba(255,255,255,0.32)';
-    c.lineWidth = 1.2;
-    c.lineJoin = 'round';
-    c.stroke(spec.path);
-    c.restore();
-
-    drawLetterExtras(c, spec);
-
-    c.restore();
   }
 
   // Elastic translucent jelly strand briefly stretching between separating halves
@@ -1793,47 +1695,6 @@
       ctx.fillStyle = gg;
       ctx.fillRect(0, 0, vw, vh);
     }
-  }
-    ];
-
-    for (const gl of glows) {
-      const gg = ctx.createRadialGradient(gl.x, gl.y, 0, gl.x, gl.y, gl.r);
-      gg.addColorStop(0, gl.color);
-      gg.addColorStop(1, 'rgba(6, 6, 13, 0)');
-      ctx.fillStyle = gg;
-      ctx.fillRect(0, 0, vw, vh);
-    }
-
-    // Delicate architectural hairline grid fading softly toward the edges
-    const gridSize = 56;
-    const maxR = Math.hypot(vw * 0.5, vh * 0.5) * 0.92;
-    ctx.save();
-    ctx.lineWidth = 1;
-    ctx.strokeStyle = 'rgba(165, 180, 252, 0.045)';
-    ctx.beginPath();
-    const startX = (vw % gridSize) * 0.5;
-    const startY = (vh % gridSize) * 0.5;
-    for (let gx = startX; gx <= vw; gx += gridSize) {
-      ctx.moveTo(gx, 0);
-      ctx.lineTo(gx, vh);
-    }
-    for (let gy = startY; gy <= vh; gy += gridSize) {
-      ctx.moveTo(0, gy);
-      ctx.lineTo(vw, gy);
-    }
-    ctx.stroke();
-
-    // Soft radial vignette mask over grid & perimeter so glowing jelly pops
-    const vig = ctx.createRadialGradient(
-      vw * 0.5, vh * 0.5, maxR * 0.24,
-      vw * 0.5, vh * 0.5, maxR * 1.08
-    );
-    vig.addColorStop(0, 'rgba(6, 6, 13, 0)');
-    vig.addColorStop(0.65, 'rgba(6, 6, 13, 0.34)');
-    vig.addColorStop(1, 'rgba(4, 4, 10, 0.88)');
-    ctx.fillStyle = vig;
-    ctx.fillRect(0, 0, vw, vh);
-    ctx.restore();
   }
 
   function render(tSec) {
